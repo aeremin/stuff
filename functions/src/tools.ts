@@ -5,7 +5,13 @@ import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 import { ITEMS_COLLECTION } from "./config.js";
 import { db } from "./firebase.js";
-import { fetchImage, imageExtension, saveImage } from "./images.js";
+import {
+  decodeImage,
+  fetchImage,
+  imageExtension,
+  saveImage,
+  type DownloadedImage,
+} from "./images.js";
 import {
   availableFields,
   blankItem,
@@ -50,7 +56,7 @@ function fieldSchema(field: FieldDescriptor): z.ZodType {
     case "image":
       schema = z.url({ protocol: /^https?$/ });
       hint =
-        " Image URL. To copy an image from the web into the app's own storage, use set_item_photo instead.";
+        " Image URL. To store an image in the app's own storage, from a URL or as base64 data, use set_item_photo instead.";
       break;
     case "markdown":
       schema = z.string();
@@ -93,8 +99,7 @@ function itemFields(args: Record<string, unknown>): Record<string, unknown> {
 }
 
 const PHOTO_FIELD = availableFields.find((f) => f.type === "image")?.id ?? "photo";
-async function storeImageFromUrl(source: string): Promise<string> {
-  const { bytes, contentType } = await fetchImage(source);
+async function storeImage({ bytes, contentType }: DownloadedImage): Promise<string> {
   // Same layout as the web app's uploads (src/storageUpload.ts).
   const path = `item-images/${randomUUID()}.${imageExtension(contentType)}`;
   return (await saveImage(path, bytes, contentType)).url;
@@ -298,20 +303,50 @@ export function createMcpServer(): McpServer {
     {
       title: "Set item photo",
       description:
-        "Download an image from a public http(s) URL, store it in the app's Firebase Storage (like a photo uploaded in the web app) and make it the item's photo. Max 10 MB.",
+        "Store an image in the app's Firebase Storage (like a photo uploaded in the web app) and make it the item's photo. Pass exactly one of image_url (a public http(s) URL to download) or image_base64 (the image data itself, e.g. a photo the user attached). Max 10 MB.",
       inputSchema: {
         id: idSchema,
-        image_url: z.url({ protocol: /^https?$/ }).describe("Public URL of the image."),
+        image_url: z
+          .url({ protocol: /^https?$/ })
+          .optional()
+          .describe("Public URL of the image to download."),
+        image_base64: z
+          .string()
+          .min(1)
+          .optional()
+          .describe(
+            "The image file encoded as base64, either bare or as a data URL (data:image/jpeg;base64,…).",
+          ),
+        mime_type: z
+          .string()
+          .regex(/^image\/[\w.+-]+$/i)
+          .optional()
+          .describe(
+            "Type of the image_base64 data, e.g. image/jpeg. Optional: JPEG, PNG, GIF, WebP, AVIF, HEIC and SVG are recognised from the data.",
+          ),
       },
       annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
     },
-    async ({ id, image_url }) => {
+    async ({ id, image_url, image_base64, mime_type }) => {
+      if ((image_url === undefined) === (image_base64 === undefined)) {
+        return fail("Pass exactly one of image_url or image_base64.");
+      }
+      if (mime_type !== undefined && image_base64 === undefined) {
+        return fail("mime_type only applies to image_base64.");
+      }
+      let image: DownloadedImage;
+      try {
+        // Decode first: bad data fails before any Firestore read.
+        image = image_base64 !== undefined ? decodeImage(image_base64, mime_type) : await fetchImage(image_url!);
+      } catch (err) {
+        return fail((err as Error).message);
+      }
       const ref = items().doc(id);
       const snap = await ref.get();
       if (!snap.exists) return fail(`No item with id "${id}".`);
       let photoUrl: string;
       try {
-        photoUrl = await storeImageFromUrl(image_url);
+        photoUrl = await storeImage(image);
       } catch (err) {
         return fail((err as Error).message);
       }

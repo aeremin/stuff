@@ -104,7 +104,7 @@ The client opens a browser window on the app's `/connect` page; approve it while
 | `create_item` | Add an item; arguments are the schema fields |
 | `update_item` | Change some fields of an item; `null` clears a field |
 | `adjust_amount` | Add to or subtract from `amount` atomically |
-| `set_item_photo` | Download an image URL into Storage (`item-images/`) and set it as the photo |
+| `set_item_photo` | Store an image in Storage (`item-images/`) and set it as the photo; the image comes from a URL (`image_url`) or as base64 data (`image_base64`, bare or a `data:` URL, type detected from the bytes or given as `mime_type`), up to 10 MB |
 
 Items written through MCP are stored the same way the web form stores them: blank fields as `""` or `0`, fields that do not apply to the item's kind cleared, and `lastEdited` set. Reads do not touch `lastViewed`. There is no delete tool: items are deleted only in the web app.
 
